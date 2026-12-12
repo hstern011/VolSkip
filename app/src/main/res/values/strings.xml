@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">VolSkip</string>
+    <string name="service_desc">With the screen off and music playing: long-press Volume Up for next track, long-press Volume Down for previous track. Requires a one-time ADB command (see README). This service reads nothing on screen.</string>
+</resources>
