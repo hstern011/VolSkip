@@ -2,16 +2,17 @@
 
 **Screen off, music playing:**
 long-press **Volume Up** → next track, long-press **Volume Down** → previous track.
-Short presses change volume as normal. You'll feel a vibration when it skips.
+Short presses change volume as normal, and holding a key still ramps the volume when
+the screen is on or nothing is playing. You'll feel a vibration when it skips.
 
 No screens, no internet, and nothing polling in the background. Android's media
 system tells the app about long presses; the app does nothing between them.
 
 ## 1. Build the APK
-- **GitHub:** push this folder to a new repo → **Actions** tab → open the "Build APK" run → download `VolSkip-apk`.
+- **GitHub:** every push builds it. **Actions** tab → open the latest "Build APK" run → download `VolSkip-apk`.
 - **or Android Studio:** open the folder → Build → Build APK(s).
 
-## 2. Install & enable (on the Pixel)
+## 2. Install & enable (on the Pixel, Android 13 or later)
 1. Install `app-debug.apk`.
 2. Settings → Apps → VolSkip → ⋮ (top right) → **Allow restricted settings**.
 
@@ -28,7 +29,9 @@ If you turned it on before step 3, switch it off and on again.
 The accessibility service is only there so Android keeps the app running and restarts it after a reboot.
 
 ## Notes
-- With the screen on, long presses do nothing (no skip and no fast volume ramp); short presses still work.
-  To allow skipping with the screen on too, delete `power.isInteractive() ||` in `VolSkipService.java`.
+- Skipping only happens with the screen off. To skip with the screen on too, delete
+  `power.isInteractive() ||` in `VolSkipService.java`.
 - The long-press delay is the system's own (~0.5 s).
+- Updating: install the new APK over the old one; the permission is kept. Every build is signed with
+  `debug.keystore` in this repo, so builds from GitHub and Android Studio install over each other.
 - Uninstalling the app removes the permission; repeat step 3 if you reinstall.

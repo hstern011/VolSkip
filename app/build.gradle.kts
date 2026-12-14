@@ -5,10 +5,20 @@ android {
     compileSdk = 35
     defaultConfig {
         applicationId = "com.volskip"
-        minSdk = 29
+        minSdk = 33 // Android 13+
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0"
+        versionCode = 3
+        versionName = "3.0"
+    }
+    // One fixed debug key, so every build (local or GitHub Actions) can be installed over the last
+    // one. Reinstalling would otherwise mean uninstalling, which drops the adb-granted permission.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = rootProject.file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

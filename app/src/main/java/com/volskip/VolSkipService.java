@@ -6,6 +6,7 @@ import android.media.session.MediaSessionManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.util.Log;
@@ -23,6 +24,7 @@ import java.lang.reflect.Proxy;
  *   long-press Volume Up   -> next track
  *   long-press Volume Down -> previous track
  * Short presses keep changing the volume as normal (Android handles those itself).
+ * Other long presses (screen on, or nothing playing) change the volume as usual.
  *
  * Uses Android's hidden MediaSessionManager.setOnVolumeKeyLongPressListener API,
  * which only routes the *long* presses to us.
@@ -38,8 +40,6 @@ public class VolSkipService extends AccessibilityService {
     private Vibrator vibrator;
     private MediaSessionManager sessions;
     private Method setListener;
-    private Class<?> listenerClass;
-    private boolean handledThisHold;
 
     @Override
     protected void onServiceConnected() {
@@ -49,7 +49,7 @@ public class VolSkipService extends AccessibilityService {
         sessions = getSystemService(MediaSessionManager.class);
         try {
             HiddenApiBypass.addHiddenApiExemptions("Landroid/media/session/MediaSessionManager");
-            listenerClass = Class.forName(LISTENER_CLASS);
+            Class<?> listenerClass = Class.forName(LISTENER_CLASS);
             setListener = MediaSessionManager.class.getMethod(
                     "setOnVolumeKeyLongPressListener", listenerClass, Handler.class);
             Object listener = Proxy.newProxyInstance(
@@ -73,20 +73,29 @@ public class VolSkipService extends AccessibilityService {
         }
     }
 
-    /** Called for the held key: initial DOWN, repeated DOWNs, then UP. We act once per hold. */
+    /**
+     * Called for a held key: the initial DOWN (repeat count 0) exactly once, then repeated DOWNs, then UP.
+     * Android doesn't change the volume during a long press while we listen, so when we don't skip
+     * we step the volume ourselves on every DOWN, like a normal hold.
+     */
     private void onLongPress(KeyEvent e) {
-        if (e.getAction() == KeyEvent.ACTION_UP) { handledThisHold = false; return; }
-        if (handledThisHold) return;
-        handledThisHold = true;
+        if (e.getAction() != KeyEvent.ACTION_DOWN) return;
+        boolean up = e.getKeyCode() == KeyEvent.KEYCODE_VOLUME_UP;
 
-        if (power.isInteractive() || !audio.isMusicActive()) return; // screen on, or nothing playing
+        if (power.isInteractive() || !audio.isMusicActive()) { // screen on, or nothing playing
+            audio.adjustSuggestedStreamVolume(up ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER,
+                    AudioManager.USE_DEFAULT_STREAM_TYPE, AudioManager.FLAG_SHOW_UI);
+            return;
+        }
+        if (e.getRepeatCount() != 0) return; // skip once per hold
 
-        int media = e.getKeyCode() == KeyEvent.KEYCODE_VOLUME_UP
-                ? KeyEvent.KEYCODE_MEDIA_NEXT : KeyEvent.KEYCODE_MEDIA_PREVIOUS;
+        int media = up ? KeyEvent.KEYCODE_MEDIA_NEXT : KeyEvent.KEYCODE_MEDIA_PREVIOUS;
         audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, media));
         audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, media));
         if (vibrator != null) {
-            vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK));
+            // HARDWARE_FEEDBACK is allowed from background apps; an unlabelled vibration can be dropped.
+            vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK),
+                    VibrationAttributes.createForUsage(VibrationAttributes.USAGE_HARDWARE_FEEDBACK));
         }
     }
 
