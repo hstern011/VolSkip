@@ -295,19 +295,24 @@ public class VolSkipService extends AccessibilityService
     }
 
     private void onRawKey(boolean up, boolean down) {
-        // Screen on: leave the press to Android (a normal hold ramps the volume), or to the hold-mode
-        // listener if "also with the screen on" is ticked; it skips without ramping the volume.
-        if (down && power.isInteractive()) return;
         if (down) {
+            // Screen on: leave the press to Android (a normal hold ramps the volume), or to the hold-mode
+            // listener if "also with the screen on" is ticked; it skips without ramping the volume.
+            if (power.isInteractive()) return;
             keyHeld = true;
             heldUp = up;
             skippedThisHold = false;
             handler.postDelayed(rawLongPress, ViewConfiguration.getLongPressTimeout());
+            return;
+        }
+        if (!keyHeld) return; // release of a press we left alone
+        handler.removeCallbacks(rawLongPress);
+        keyHeld = false;
+        if (skippedThisHold) {
+            skippedThisHold = false;
+            restoreVolume();
         } else {
-            handler.removeCallbacks(rawLongPress);
-            keyHeld = false;
-            if (skippedThisHold) restoreVolume();
-            else handler.postDelayed(() -> { // a normal press: remember the volume it set
+            handler.postDelayed(() -> { // a normal press: remember the volume it set
                 if (!keyHeld) settledVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
             }, 200);
         }
