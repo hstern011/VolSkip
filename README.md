@@ -1,15 +1,18 @@
 # VolSkip
 
-**Screen on (locked or unlocked), music playing:**
-long-press **Volume Up** → next track, long-press **Volume Down** → previous track.
-Short presses change volume as normal. You'll feel a vibration when it skips.
-From your pocket: press power to wake the screen, then hold a volume key.
+Skip tracks with the volume keys while music is playing: **Volume Up** → next track,
+**Volume Down** → previous track. Single presses change the volume as normal, and you'll
+feel a vibration when it skips. Pick how to skip in Settings → Accessibility → VolSkip → **Settings**:
 
-With nothing playing, holding a key ramps the volume as usual. With the screen off,
-VolSkip stops listening and the volume keys behave exactly as normal.
+| | **Hold** (default) | **Double-press** |
+|---|---|---|
+| Screen off | No: press power first, then hold | Yes |
+| With Spotify open on screen | No (Spotify handles the keys itself) | Yes |
+| Side effects | With the screen on, a short press changes the volume when you let go | Volume blips and is put back; can't skip forward at full volume or back at zero; two quick presses to change volume will skip |
+| Needs the adb command (step 3) | Yes | No |
 
-No screens, no internet, and nothing polling in the background. Android's media
-system tells the app about long presses; the app does nothing between them.
+No internet, and nothing polling in the background. Android tells the app about long presses
+(hold) or volume changes (double-press); the app does nothing between them.
 
 ## 1. Build the APK
 - **GitHub:** every push builds it. **Actions** tab → open the latest "Build APK" run → download `VolSkip-apk`.
@@ -19,7 +22,7 @@ system tells the app about long presses; the app does nothing between them.
 1. Install `app-debug.apk`.
 2. Settings → Apps → VolSkip → ⋮ (top right) → **Allow restricted settings**.
 
-## 3. One-time permission (needs a computer, once only, survives reboots)
+## 3. One-time permission (hold mode only; needs a computer, once only, survives reboots)
 Turn on Settings → System → Developer options → **USB debugging**, plug the phone in, then run:
 
     adb shell pm grant com.volskip android.permission.SET_VOLUME_KEY_LONG_PRESS_LISTENER
@@ -32,11 +35,13 @@ If you turned it on before step 3, switch it off and on again.
 The accessibility service is only there so Android keeps the app running and restarts it after a reboot.
 
 ## Notes
-- Why not with the screen off? Android only detects long presses on the volume keys while the
-  screen is on, so a normal app can't see them with the screen off (that needs root or Shizuku).
-- While music is playing, holding a key skips instead of ramping the volume; tap repeatedly or use
-  the on-screen slider instead. With the screen on, a short press changes the volume when you let go.
-- The long-press delay is the system's own (~0.5 s).
+- Why can't hold work with the screen off? Android only detects long presses on the volume keys
+  while the screen is on, so a normal app can't see them with the screen off (that needs root or
+  Shizuku). Double-press works around this by watching the volume change instead of the keys.
+- Hold mode: while music is playing, holding a key skips instead of ramping the volume; tap
+  repeatedly or use the slider. With nothing playing, holding ramps the volume as usual.
+  The long-press delay is the system's own (~0.5 s).
+- Double-press mode: the two presses must be within 0.4 s.
 - Updating: install the new APK over the old one; the permission is kept. Every build is signed with
   `debug.keystore` in this repo, so builds from GitHub and Android Studio install over each other.
 - Uninstalling the app removes the permission; repeat step 3 if you reinstall.

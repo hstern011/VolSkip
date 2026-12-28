@@ -5,11 +5,13 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.media.AudioManager;
 import android.media.session.MediaSessionManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
@@ -24,36 +26,55 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 
 /**
- * Screen on + music playing (locked or unlocked):
- *   long-press Volume Up   -> next track
- *   long-press Volume Down -> previous track
- * Short presses change the volume as normal. With nothing playing, holding a key ramps the volume.
+ * With music playing: Volume Up -> next track, Volume Down -> previous track, triggered by either
  *
- * Uses Android's hidden MediaSessionManager.setOnVolumeKeyLongPressListener API, which routes only
- * *long* presses to us. Android only detects long presses while the screen is on, so we listen only
- * then; with the screen off the volume keys are left completely alone.
+ *  - HOLD: a long press, screen on only. Uses Android's hidden
+ *    MediaSessionManager.setOnVolumeKeyLongPressListener API (adb-granted permission), which routes
+ *    only long presses to us. Android only detects long presses while the screen is on, so we listen
+ *    only then; with the screen off the keys are left alone.
+ *
+ *  - DOUBLE: two presses in the same direction within DOUBLE_PRESS_MS, screen on or off. We can't see
+ *    the keys with the screen off, but we can see the music volume change each press causes. On a
+ *    double press we put the volume back to where it was and skip.
  */
-public class VolSkipService extends AccessibilityService {
+public class VolSkipService extends AccessibilityService
+        implements SharedPreferences.OnSharedPreferenceChangeListener {
+    static final String PREFS = "volskip", MODE = "mode", HOLD = "hold", DOUBLE = "double";
+
     private static final String TAG = "VolSkip";
     private static final String LISTENER_CLASS =
             "android.media.session.MediaSessionManager$OnVolumeKeyLongPressListener";
+    private static final String VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION";
+    private static final long DOUBLE_PRESS_MS = 400;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private AudioManager audio;
+    private PowerManager power;
     private Vibrator vibrator;
     private MediaSessionManager sessions;
-    private Method setListener;
+    private SharedPreferences prefs;
+    private Method setListener; // null if the hidden API or the adb permission isn't available
     private Object listener;
 
-    private final BroadcastReceiver screen = new BroadcastReceiver() {
+    // Double-press state
+    private int lastDirection, volumeBefore;
+    private long lastPressAt, ignoreUntil;
+
+    private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
-            listen(Intent.ACTION_SCREEN_ON.equals(i.getAction()));
+            if (VOLUME_CHANGED.equals(i.getAction())) onVolumeChanged(i);
+            else updateListener(); // screen on/off
         }
     };
+
+    static boolean isDoubleMode(SharedPreferences p) {
+        return DOUBLE.equals(p.getString(MODE, HOLD));
+    }
 
     @Override
     protected void onServiceConnected() {
         audio = getSystemService(AudioManager.class);
+        power = getSystemService(PowerManager.class);
         vibrator = getSystemService(Vibrator.class);
         sessions = getSystemService(MediaSessionManager.class);
         try {
@@ -74,48 +95,88 @@ public class VolSkipService extends AccessibilityService {
                     });
             setListener.invoke(sessions, null, null); // throws if the adb permission is missing
         } catch (Throwable t) {
-            Log.e(TAG, "Could not set up listener", t);
+            Log.e(TAG, "Hold mode unavailable", t);
             setListener = null;
-            Toast.makeText(this,
-                    "VolSkip: permission missing. Run the adb grant command, then toggle VolSkip off and on.",
-                    Toast.LENGTH_LONG).show();
-            return;
         }
+        prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        prefs.registerOnSharedPreferenceChangeListener(this);
         IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_ON);
         f.addAction(Intent.ACTION_SCREEN_OFF);
-        registerReceiver(screen, f, Context.RECEIVER_NOT_EXPORTED);
-        listen(getSystemService(PowerManager.class).isInteractive());
+        f.addAction(VOLUME_CHANGED);
+        registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED);
+        updateListener();
+        warnIfHoldUnavailable();
     }
 
-    /** Start listening for long presses (screen on) or stop, leaving the keys to Android (screen off). */
-    private void listen(boolean on) {
+    @Override
+    public void onSharedPreferenceChanged(SharedPreferences p, String key) {
+        lastPressAt = 0;
+        updateListener();
+        warnIfHoldUnavailable();
+    }
+
+    private void warnIfHoldUnavailable() {
+        if (setListener == null && !isDoubleMode(prefs)) {
+            Toast.makeText(this, "VolSkip: hold mode needs the adb grant command (see README), "
+                    + "then toggle VolSkip off and on. Double-press mode works without it.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** Listen for long presses only in hold mode with the screen on; otherwise leave the keys to Android. */
+    private void updateListener() {
+        if (setListener == null) return;
+        boolean on = !isDoubleMode(prefs) && power.isInteractive();
         try {
             setListener.invoke(sessions, on ? listener : null, on ? handler : null);
-            Log.i(TAG, on ? "Listening for long presses" : "Not listening (screen off)");
         } catch (Throwable t) {
             Log.e(TAG, "Could not set listener", t);
         }
     }
 
     /**
-     * Called for a held key: the initial DOWN (repeat count 0) exactly once, then repeated DOWNs, then UP.
-     * Android doesn't change the volume during a long press while we listen, so when nothing is playing
-     * we step the volume ourselves on every DOWN, like a normal hold.
+     * Hold mode. Called for a held key: the initial DOWN (repeat count 0) exactly once, then repeated
+     * DOWNs, then UP. Android doesn't change the volume during a long press while we listen, so when
+     * nothing is playing we step the volume ourselves on every DOWN, like a normal hold.
      */
     private void onLongPress(KeyEvent e) {
         if (e.getAction() != KeyEvent.ACTION_DOWN) return;
         boolean up = e.getKeyCode() == KeyEvent.KEYCODE_VOLUME_UP;
-
         if (!audio.isMusicActive()) { // nothing playing: ramp the volume as usual
             audio.adjustSuggestedStreamVolume(up ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER,
                     AudioManager.USE_DEFAULT_STREAM_TYPE, AudioManager.FLAG_SHOW_UI);
             return;
         }
-        if (e.getRepeatCount() != 0) return; // skip once per hold
+        if (e.getRepeatCount() == 0) skip(up); // skip once per hold
+    }
 
-        int media = up ? KeyEvent.KEYCODE_MEDIA_NEXT : KeyEvent.KEYCODE_MEDIA_PREVIOUS;
+    /** Double-press mode: two music-volume steps in the same direction in quick succession. */
+    private void onVolumeChanged(Intent i) {
+        if (!isDoubleMode(prefs)
+                || i.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1) != AudioManager.STREAM_MUSIC) return;
+        int now = i.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", -1);
+        int prev = i.getIntExtra("android.media.EXTRA_PREV_VOLUME_STREAM_VALUE", -1);
+        long t = SystemClock.uptimeMillis();
+        if (now == prev || t < ignoreUntil) return; // no change, or our own restore below
+        if (!audio.isMusicActive()) { lastPressAt = 0; return; }
+
+        int direction = now > prev ? 1 : -1;
+        if (direction == lastDirection && t - lastPressAt < DOUBLE_PRESS_MS) {
+            lastPressAt = 0;
+            ignoreUntil = t + 300;
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, volumeBefore, 0);
+            skip(direction > 0);
+        } else {
+            lastDirection = direction;
+            lastPressAt = t;
+            volumeBefore = prev;
+        }
+    }
+
+    private void skip(boolean next) {
+        int media = next ? KeyEvent.KEYCODE_MEDIA_NEXT : KeyEvent.KEYCODE_MEDIA_PREVIOUS;
         audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, media));
         audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, media));
+        Log.i(TAG, next ? "Skipped to next track" : "Skipped to previous track");
         if (vibrator != null) {
             // HARDWARE_FEEDBACK is allowed from background apps; an unlabelled vibration can be dropped.
             vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK),
@@ -125,10 +186,11 @@ public class VolSkipService extends AccessibilityService {
 
     @Override
     public void onDestroy() {
-        if (setListener != null) {
-            unregisterReceiver(screen);
-            listen(false);
+        if (prefs != null) {
+            unregisterReceiver(receiver);
+            prefs.unregisterOnSharedPreferenceChangeListener(this);
         }
+        try { if (setListener != null) setListener.invoke(sessions, null, null); } catch (Throwable ignored) { }
         super.onDestroy();
     }
 
