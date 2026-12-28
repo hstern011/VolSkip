@@ -1,6 +1,10 @@
 package com.volskip;
 
 import android.accessibilityservice.AccessibilityService;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.media.AudioManager;
 import android.media.session.MediaSessionManager;
 import android.os.Handler;
@@ -20,14 +24,14 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 
 /**
- * Screen off + music playing:
+ * Screen on + music playing (locked or unlocked):
  *   long-press Volume Up   -> next track
  *   long-press Volume Down -> previous track
- * Short presses keep changing the volume as normal (Android handles those itself).
- * Other long presses (screen on, or nothing playing) change the volume as usual.
+ * Short presses change the volume as normal. With nothing playing, holding a key ramps the volume.
  *
- * Uses Android's hidden MediaSessionManager.setOnVolumeKeyLongPressListener API,
- * which only routes the *long* presses to us.
+ * Uses Android's hidden MediaSessionManager.setOnVolumeKeyLongPressListener API, which routes only
+ * *long* presses to us. Android only detects long presses while the screen is on, so we listen only
+ * then; with the screen off the volume keys are left completely alone.
  */
 public class VolSkipService extends AccessibilityService {
     private static final String TAG = "VolSkip";
@@ -36,15 +40,20 @@ public class VolSkipService extends AccessibilityService {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private AudioManager audio;
-    private PowerManager power;
     private Vibrator vibrator;
     private MediaSessionManager sessions;
     private Method setListener;
+    private Object listener;
+
+    private final BroadcastReceiver screen = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            listen(Intent.ACTION_SCREEN_ON.equals(i.getAction()));
+        }
+    };
 
     @Override
     protected void onServiceConnected() {
         audio = getSystemService(AudioManager.class);
-        power = getSystemService(PowerManager.class);
         vibrator = getSystemService(Vibrator.class);
         sessions = getSystemService(MediaSessionManager.class);
         try {
@@ -52,7 +61,7 @@ public class VolSkipService extends AccessibilityService {
             Class<?> listenerClass = Class.forName(LISTENER_CLASS);
             setListener = MediaSessionManager.class.getMethod(
                     "setOnVolumeKeyLongPressListener", listenerClass, Handler.class);
-            Object listener = Proxy.newProxyInstance(
+            listener = Proxy.newProxyInstance(
                     listenerClass.getClassLoader(), new Class<?>[]{listenerClass},
                     (proxy, method, args) -> {
                         switch (method.getName()) {
@@ -63,26 +72,41 @@ public class VolSkipService extends AccessibilityService {
                             default: return null;
                         }
                     });
-            setListener.invoke(sessions, listener, handler);
-            Log.i(TAG, "Volume long-press listener registered");
+            setListener.invoke(sessions, null, null); // throws if the adb permission is missing
         } catch (Throwable t) {
-            Log.e(TAG, "Could not register listener", t);
+            Log.e(TAG, "Could not set up listener", t);
+            setListener = null;
             Toast.makeText(this,
                     "VolSkip: permission missing. Run the adb grant command, then toggle VolSkip off and on.",
                     Toast.LENGTH_LONG).show();
+            return;
+        }
+        IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_ON);
+        f.addAction(Intent.ACTION_SCREEN_OFF);
+        registerReceiver(screen, f, Context.RECEIVER_NOT_EXPORTED);
+        listen(getSystemService(PowerManager.class).isInteractive());
+    }
+
+    /** Start listening for long presses (screen on) or stop, leaving the keys to Android (screen off). */
+    private void listen(boolean on) {
+        try {
+            setListener.invoke(sessions, on ? listener : null, on ? handler : null);
+            Log.i(TAG, on ? "Listening for long presses" : "Not listening (screen off)");
+        } catch (Throwable t) {
+            Log.e(TAG, "Could not set listener", t);
         }
     }
 
     /**
      * Called for a held key: the initial DOWN (repeat count 0) exactly once, then repeated DOWNs, then UP.
-     * Android doesn't change the volume during a long press while we listen, so when we don't skip
+     * Android doesn't change the volume during a long press while we listen, so when nothing is playing
      * we step the volume ourselves on every DOWN, like a normal hold.
      */
     private void onLongPress(KeyEvent e) {
         if (e.getAction() != KeyEvent.ACTION_DOWN) return;
         boolean up = e.getKeyCode() == KeyEvent.KEYCODE_VOLUME_UP;
 
-        if (power.isInteractive() || !audio.isMusicActive()) { // screen on, or nothing playing
+        if (!audio.isMusicActive()) { // nothing playing: ramp the volume as usual
             audio.adjustSuggestedStreamVolume(up ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER,
                     AudioManager.USE_DEFAULT_STREAM_TYPE, AudioManager.FLAG_SHOW_UI);
             return;
@@ -101,7 +125,10 @@ public class VolSkipService extends AccessibilityService {
 
     @Override
     public void onDestroy() {
-        try { if (setListener != null) setListener.invoke(sessions, null, null); } catch (Throwable ignored) { }
+        if (setListener != null) {
+            unregisterReceiver(screen);
+            listen(false);
+        }
         super.onDestroy();
     }
 

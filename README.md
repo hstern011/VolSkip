@@ -1,9 +1,12 @@
 # VolSkip
 
-**Screen off, music playing:**
+**Screen on (locked or unlocked), music playing:**
 long-press **Volume Up** → next track, long-press **Volume Down** → previous track.
-Short presses change volume as normal, and holding a key still ramps the volume when
-the screen is on or nothing is playing. You'll feel a vibration when it skips.
+Short presses change volume as normal. You'll feel a vibration when it skips.
+From your pocket: press power to wake the screen, then hold a volume key.
+
+With nothing playing, holding a key ramps the volume as usual. With the screen off,
+VolSkip stops listening and the volume keys behave exactly as normal.
 
 No screens, no internet, and nothing polling in the background. Android's media
 system tells the app about long presses; the app does nothing between them.
@@ -29,8 +32,10 @@ If you turned it on before step 3, switch it off and on again.
 The accessibility service is only there so Android keeps the app running and restarts it after a reboot.
 
 ## Notes
-- Skipping only happens with the screen off. To skip with the screen on too, delete
-  `power.isInteractive() ||` in `VolSkipService.java`.
+- Why not with the screen off? Android only detects long presses on the volume keys while the
+  screen is on, so a normal app can't see them with the screen off (that needs root or Shizuku).
+- While music is playing, holding a key skips instead of ramping the volume; tap repeatedly or use
+  the on-screen slider instead. With the screen on, a short press changes the volume when you let go.
 - The long-press delay is the system's own (~0.5 s).
 - Updating: install the new APK over the old one; the permission is kept. Every build is signed with
   `debug.keystore` in this repo, so builds from GitHub and Android Studio install over each other.
