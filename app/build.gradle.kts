@@ -7,8 +7,8 @@ android {
         applicationId = "com.volskip"
         minSdk = 33 // Android 13+
         targetSdk = 35
-        versionCode = 6
-        versionName = "5.1"
+        versionCode = 7
+        versionName = "5.2"
     }
     // One fixed debug key, so every build (local or GitHub Actions) can be installed over the last
     // one. Reinstalling would otherwise mean uninstalling, which drops the adb-granted permission.

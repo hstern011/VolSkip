@@ -58,7 +58,8 @@ public class VolSkipService extends AccessibilityService
 
     // Double-press state
     private int lastDirection, volumeBefore;
-    private long lastPressAt, lastStepAt, ignoreUntil;
+    private int knownVolume;
+    private long lastPressAt, lastStepAt;
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
@@ -103,6 +104,7 @@ public class VolSkipService extends AccessibilityService
         IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_ON);
         f.addAction(Intent.ACTION_SCREEN_OFF);
         f.addAction(VOLUME_CHANGED);
+        knownVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
         registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED);
         updateListener();
         warnIfHoldUnavailable();
@@ -113,6 +115,7 @@ public class VolSkipService extends AccessibilityService
     public void onSharedPreferenceChanged(SharedPreferences p, String key) {
         Log.i(TAG, "Mode: " + p.getString(MODE, HOLD));
         lastPressAt = 0;
+        knownVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
         handler.removeCallbacks(pendingSkip);
         updateListener();
         warnIfHoldUnavailable();
@@ -154,36 +157,45 @@ public class VolSkipService extends AccessibilityService
 
     /**
      * Double-press mode: two music-volume steps in the same direction in quick succession.
-     * Holding a key (screen on) also makes quick steps: one ~0.25 s after the press, then one every
-     * ~0.05 s. So steps closer than MIN_GAP_MS mean a held key, and a candidate double press only
-     * skips if no further step follows within CONFIRM_MS.
+     *
+     * Android delivers this broadcast to a background app ~0.5 s late and merges any that are still
+     * waiting, so two quick presses usually arrive as ONE broadcast. We therefore count steps against
+     * the last volume we saw (not the broadcast's own "previous" value): 2 steps at once is a double
+     * press. When broadcasts do arrive one per step, two 1-step changes within DOUBLE_PRESS_MS count.
+     *
+     * Holding a key with the screen on also makes quick steps (one ~0.25 s after the press, then one
+     * every ~0.05 s): steps closer than MIN_GAP_MS, or 3+ at once, mean a held key. A double press
+     * only skips if no further step follows within CONFIRM_MS.
      */
     private void onVolumeChanged(Intent i) {
-        if (!isDoubleMode(prefs)
-                || i.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1) != AudioManager.STREAM_MUSIC) return;
+        if (i.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1) != AudioManager.STREAM_MUSIC) return;
         int now = i.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", -1);
-        int prev = i.getIntExtra("android.media.EXTRA_PREV_VOLUME_STREAM_VALUE", -1);
-        long t = SystemClock.uptimeMillis();
-        if (now == prev || t < ignoreUntil) return; // no change, or our own restore below
+        int steps = now - knownVolume, before = knownVolume;
+        knownVolume = now;
+        if (steps == 0 || !isDoubleMode(prefs)) return; // includes our own restore below
 
         handler.removeCallbacks(pendingSkip); // any further step cancels a pending skip
-        long gap = t - lastStepAt;
+        long t = SystemClock.uptimeMillis(), gap = t - lastStepAt;
         lastStepAt = t;
-        if (gap < MIN_GAP_MS || !audio.isMusicActive()) { lastPressAt = 0; return; } // held key, or no music
-
-        int direction = now > prev ? 1 : -1;
-        if (direction == lastDirection && t - lastPressAt < DOUBLE_PRESS_MS) {
+        if (gap < MIN_GAP_MS || Math.abs(steps) > 2 || !audio.isMusicActive()) { // held key, or no music
+            lastPressAt = 0;
+            return;
+        }
+        int direction = Integer.signum(steps);
+        if (Math.abs(steps) == 2 || (direction == lastDirection && t - lastPressAt < DOUBLE_PRESS_MS)) {
+            if (Math.abs(steps) == 2) volumeBefore = before;
+            lastDirection = direction;
             lastPressAt = 0;
             handler.postDelayed(pendingSkip, CONFIRM_MS);
         } else {
             lastDirection = direction;
             lastPressAt = t;
-            volumeBefore = prev;
+            volumeBefore = before;
         }
     }
 
     private final Runnable pendingSkip = () -> {
-        ignoreUntil = SystemClock.uptimeMillis() + 300;
+        knownVolume = volumeBefore;
         audio.setStreamVolume(AudioManager.STREAM_MUSIC, volumeBefore, 0);
         skip(lastDirection > 0);
     };
