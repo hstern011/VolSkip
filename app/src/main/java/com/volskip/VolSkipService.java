@@ -47,8 +47,8 @@ import rikka.shizuku.Shizuku;
  *
  *  - SHIZUKU: a long press, screen on or off, in any app. Through Shizuku (which runs with adb's
  *    privileges) we read the volume keys' raw input events, time the hold ourselves, and on a long
- *    press skip and put the volume back to where it was before the press. Read-only: Android still
- *    handles every press as normal. Falls back to HOLD while Shizuku isn't running.
+ *    press skip and, on release, put the volume back to where it was before the press. Android
+ *    still handles every press as normal. Falls back to HOLD while Shizuku isn't running.
  */
 public class VolSkipService extends AccessibilityService
         implements SharedPreferences.OnSharedPreferenceChangeListener {
@@ -241,16 +241,20 @@ public class VolSkipService extends AccessibilityService
         skip(lastDirection > 0);
     };
 
+    /** Run a shell command as Shizuku's shell user. */
+    private static Process shell(String command) throws Exception {
+        // Shizuku.newProcess is private in API 13 but is the simplest way to run one shell command.
+        Method newProcess = Shizuku.class.getDeclaredMethod("newProcess", String[].class, String[].class, String.class);
+        newProcess.setAccessible(true);
+        return (Process) newProcess.invoke(null, new String[]{"sh", "-c", command}, null, null);
+    }
+
     /** Shizuku mode: start or stop the raw key reader to match the mode and Shizuku's state. */
     private void updateReader() {
         boolean want = SHIZUKU.equals(mode(prefs)) && shizukuReady();
         if (want && reader == null) {
             try {
-                // Shizuku.newProcess is private in API 13 but is the simplest way to run one shell command.
-                Method newProcess = Shizuku.class.getDeclaredMethod(
-                        "newProcess", String[].class, String[].class, String.class);
-                newProcess.setAccessible(true);
-                Process p = (Process) newProcess.invoke(null, new String[]{"sh", "-c", READ_KEYS}, null, null);
+                Process p = shell(READ_KEYS);
                 reader = p;
                 new Thread(() -> readKeys(p), "VolSkipKeys").start();
                 Log.i(TAG, "Reading volume keys via Shizuku");
@@ -296,7 +300,7 @@ public class VolSkipService extends AccessibilityService
         } else {
             handler.removeCallbacks(rawLongPress);
             keyHeld = false;
-            if (skippedThisHold) audio.setStreamVolume(AudioManager.STREAM_MUSIC, settledVolume, 0);
+            if (skippedThisHold) restoreVolume();
             else handler.postDelayed(() -> { // a normal press: remember the volume it set
                 if (!keyHeld) settledVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
             }, 200);
@@ -306,9 +310,24 @@ public class VolSkipService extends AccessibilityService
     private final Runnable rawLongPress = () -> {
         if (!audio.isMusicActive()) return; // nothing playing: let the hold behave as normal
         skippedThisHold = true;
-        audio.setStreamVolume(AudioManager.STREAM_MUSIC, settledVolume, 0); // undo the press's volume step
         skip(heldUp);
     };
+
+    /**
+     * After a skip, undo the volume change the hold caused. Android 15+ ignores volume changes from
+     * background apps ("audio hardening"), so we press the opposite volume key the right number of
+     * times through Shizuku's shell instead: Android then changes the volume itself.
+     */
+    private void restoreVolume() {
+        int steps = audio.getStreamVolume(AudioManager.STREAM_MUSIC) - settledVolume;
+        if (steps == 0) return;
+        String key = steps > 0 ? " KEYCODE_VOLUME_DOWN" : " KEYCODE_VOLUME_UP";
+        try {
+            shell("input keyevent" + key.repeat(Math.abs(steps)));
+        } catch (Throwable t) {
+            Log.e(TAG, "Could not restore volume", t);
+        }
+    }
 
     private void skip(boolean next) {
         int media = next ? KeyEvent.KEYCODE_MEDIA_NEXT : KeyEvent.KEYCODE_MEDIA_PREVIOUS;
