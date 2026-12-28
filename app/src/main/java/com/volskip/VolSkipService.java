@@ -45,7 +45,7 @@ public class VolSkipService extends AccessibilityService
     private static final String LISTENER_CLASS =
             "android.media.session.MediaSessionManager$OnVolumeKeyLongPressListener";
     private static final String VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION";
-    private static final long DOUBLE_PRESS_MS = 400;
+    private static final long DOUBLE_PRESS_MS = 400, MIN_GAP_MS = 120, CONFIRM_MS = 150;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private AudioManager audio;
@@ -58,7 +58,7 @@ public class VolSkipService extends AccessibilityService
 
     // Double-press state
     private int lastDirection, volumeBefore;
-    private long lastPressAt, ignoreUntil;
+    private long lastPressAt, lastStepAt, ignoreUntil;
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
@@ -106,11 +106,14 @@ public class VolSkipService extends AccessibilityService
         registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED);
         updateListener();
         warnIfHoldUnavailable();
+        Log.i(TAG, "Started, mode: " + prefs.getString(MODE, HOLD));
     }
 
     @Override
     public void onSharedPreferenceChanged(SharedPreferences p, String key) {
+        Log.i(TAG, "Mode: " + p.getString(MODE, HOLD));
         lastPressAt = 0;
+        handler.removeCallbacks(pendingSkip);
         updateListener();
         warnIfHoldUnavailable();
     }
@@ -149,7 +152,12 @@ public class VolSkipService extends AccessibilityService
         if (e.getRepeatCount() == 0) skip(up); // skip once per hold
     }
 
-    /** Double-press mode: two music-volume steps in the same direction in quick succession. */
+    /**
+     * Double-press mode: two music-volume steps in the same direction in quick succession.
+     * Holding a key (screen on) also makes quick steps: one ~0.25 s after the press, then one every
+     * ~0.05 s. So steps closer than MIN_GAP_MS mean a held key, and a candidate double press only
+     * skips if no further step follows within CONFIRM_MS.
+     */
     private void onVolumeChanged(Intent i) {
         if (!isDoubleMode(prefs)
                 || i.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1) != AudioManager.STREAM_MUSIC) return;
@@ -157,20 +165,28 @@ public class VolSkipService extends AccessibilityService
         int prev = i.getIntExtra("android.media.EXTRA_PREV_VOLUME_STREAM_VALUE", -1);
         long t = SystemClock.uptimeMillis();
         if (now == prev || t < ignoreUntil) return; // no change, or our own restore below
-        if (!audio.isMusicActive()) { lastPressAt = 0; return; }
+
+        handler.removeCallbacks(pendingSkip); // any further step cancels a pending skip
+        long gap = t - lastStepAt;
+        lastStepAt = t;
+        if (gap < MIN_GAP_MS || !audio.isMusicActive()) { lastPressAt = 0; return; } // held key, or no music
 
         int direction = now > prev ? 1 : -1;
         if (direction == lastDirection && t - lastPressAt < DOUBLE_PRESS_MS) {
             lastPressAt = 0;
-            ignoreUntil = t + 300;
-            audio.setStreamVolume(AudioManager.STREAM_MUSIC, volumeBefore, 0);
-            skip(direction > 0);
+            handler.postDelayed(pendingSkip, CONFIRM_MS);
         } else {
             lastDirection = direction;
             lastPressAt = t;
             volumeBefore = prev;
         }
     }
+
+    private final Runnable pendingSkip = () -> {
+        ignoreUntil = SystemClock.uptimeMillis() + 300;
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, volumeBefore, 0);
+        skip(lastDirection > 0);
+    };
 
     private void skip(boolean next) {
         int media = next ? KeyEvent.KEYCODE_MEDIA_NEXT : KeyEvent.KEYCODE_MEDIA_PREVIOUS;
@@ -186,6 +202,7 @@ public class VolSkipService extends AccessibilityService
 
     @Override
     public void onDestroy() {
+        handler.removeCallbacks(pendingSkip);
         if (prefs != null) {
             unregisterReceiver(receiver);
             prefs.unregisterOnSharedPreferenceChangeListener(this);
