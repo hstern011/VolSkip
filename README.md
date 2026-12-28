@@ -40,7 +40,9 @@ adb-level access you approve. VolSkip uses it for one read-only thing: reading t
 raw presses, which Android hides from normal apps while the screen is off.
 1. Install Shizuku from Google Play and start it (its app explains how: wireless debugging, no computer needed).
 2. In VolSkip's settings, pick **Holding a volume key, screen off too (Shizuku)** and allow VolSkip in Shizuku's prompt.
-3. After each reboot, start Shizuku again. Until you do, VolSkip uses the normal hold mode.
+3. Optional: tick **also skip with the screen on**. Off by default: with the screen on, a hold just
+   changes the volume as normal.
+4. After each reboot, start Shizuku again. Until you do, VolSkip uses the normal hold mode.
 
 ## Notes
 - Why can't hold work with the screen off? Android only detects long presses on the volume keys

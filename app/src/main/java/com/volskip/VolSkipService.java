@@ -53,6 +53,8 @@ import rikka.shizuku.Shizuku;
 public class VolSkipService extends AccessibilityService
         implements SharedPreferences.OnSharedPreferenceChangeListener {
     static final String PREFS = "volskip", MODE = "mode", HOLD = "hold", DOUBLE = "double", SHIZUKU = "shizuku";
+    /** Shizuku mode: also skip with the screen on (using the hold-mode listener). Off by default. */
+    static final String SCREEN_ON = "shizuku_screen_on";
 
     private static final String TAG = "VolSkip";
     private static final String LISTENER_CLASS =
@@ -165,13 +167,14 @@ public class VolSkipService extends AccessibilityService
     }
 
     /**
-     * Listen for long presses with the screen on in hold mode, or in Shizuku mode while Shizuku isn't
-     * running; otherwise leave the keys to Android.
+     * Listen for long presses with the screen on in hold mode, and in Shizuku mode when "also with the
+     * screen on" is ticked or Shizuku isn't running; otherwise leave the keys to Android.
      */
     private void updateListener() {
         if (setListener == null) return;
         String m = mode(prefs);
-        boolean on = (HOLD.equals(m) || (SHIZUKU.equals(m) && reader == null)) && power.isInteractive();
+        boolean on = power.isInteractive() && (HOLD.equals(m)
+                || (SHIZUKU.equals(m) && (reader == null || prefs.getBoolean(SCREEN_ON, false))));
         try {
             setListener.invoke(sessions, on ? listener : null, on ? handler : null);
         } catch (Throwable t) {
@@ -292,6 +295,9 @@ public class VolSkipService extends AccessibilityService
     }
 
     private void onRawKey(boolean up, boolean down) {
+        // Screen on: leave the press to Android (a normal hold ramps the volume), or to the hold-mode
+        // listener if "also with the screen on" is ticked; it skips without ramping the volume.
+        if (down && power.isInteractive()) return;
         if (down) {
             keyHeld = true;
             heldUp = up;

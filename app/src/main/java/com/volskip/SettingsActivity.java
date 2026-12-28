@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.view.View;
+import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -39,12 +40,19 @@ public class SettingsActivity extends Activity {
         });
         shizuku.setOnClickListener(v -> requestShizuku()); // re-tap to retry the permission
 
+        CheckBox screenOn = new CheckBox(this);
+        screenOn.setText(R.string.shizuku_screen_on);
+        screenOn.setPadding(pad / 2, pad / 2, 0, pad / 2);
+        screenOn.setChecked(prefs.getBoolean(VolSkipService.SCREEN_ON, false));
+        screenOn.setOnCheckedChangeListener((b, on) -> prefs.edit().putBoolean(VolSkipService.SCREEN_ON, on).apply());
+
         shizukuStatus = text(0, pad);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(pad, pad, pad, pad);
         root.addView(text(R.string.settings_heading, pad));
         root.addView(group);
+        root.addView(screenOn);
         root.addView(shizukuStatus);
         root.addView(text(R.string.settings_note, pad));
 
