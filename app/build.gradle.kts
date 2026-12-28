@@ -7,8 +7,8 @@ android {
         applicationId = "com.volskip"
         minSdk = 33 // Android 13+
         targetSdk = 35
-        versionCode = 7
-        versionName = "5.2"
+        versionCode = 8
+        versionName = "6.0"
     }
     // One fixed debug key, so every build (local or GitHub Actions) can be installed over the last
     // one. Reinstalling would otherwise mean uninstalling, which drops the adb-granted permission.
@@ -29,4 +29,7 @@ android {
 dependencies {
     // Tiny library that lets us call the hidden volume-long-press API on modern Android.
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:4.3")
+    // Shizuku mode: lets VolSkip run one read-only shell command (reading the volume keys) via Shizuku.
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
 }

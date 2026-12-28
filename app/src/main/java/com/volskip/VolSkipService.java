@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.media.AudioManager;
 import android.media.session.MediaSessionManager;
 import android.os.Handler;
@@ -17,13 +18,20 @@ import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.util.Log;
 import android.view.KeyEvent;
+import android.view.ViewConfiguration;
 import android.view.accessibility.AccessibilityEvent;
 import android.widget.Toast;
 
 import org.lsposed.hiddenapibypass.HiddenApiBypass;
 
+import java.io.BufferedInputStream;
+import java.io.DataInputStream;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+
+import rikka.shizuku.Shizuku;
 
 /**
  * With music playing: Volume Up -> next track, Volume Down -> previous track, triggered by either
@@ -33,19 +41,28 @@ import java.lang.reflect.Proxy;
  *    only long presses to us. Android only detects long presses while the screen is on, so we listen
  *    only then; with the screen off the keys are left alone.
  *
- *  - DOUBLE: two presses in the same direction within DOUBLE_PRESS_MS, screen on or off. We can't see
+ *  - DOUBLE: two presses in the same direction in quick succession, screen on or off. We can't see
  *    the keys with the screen off, but we can see the music volume change each press causes. On a
  *    double press we put the volume back to where it was and skip.
+ *
+ *  - SHIZUKU: a long press, screen on or off, in any app. Through Shizuku (which runs with adb's
+ *    privileges) we read the volume keys' raw input events, time the hold ourselves, and on a long
+ *    press skip and put the volume back to where it was before the press. Read-only: Android still
+ *    handles every press as normal. Falls back to HOLD while Shizuku isn't running.
  */
 public class VolSkipService extends AccessibilityService
         implements SharedPreferences.OnSharedPreferenceChangeListener {
-    static final String PREFS = "volskip", MODE = "mode", HOLD = "hold", DOUBLE = "double";
+    static final String PREFS = "volskip", MODE = "mode", HOLD = "hold", DOUBLE = "double", SHIZUKU = "shizuku";
 
     private static final String TAG = "VolSkip";
     private static final String LISTENER_CLASS =
             "android.media.session.MediaSessionManager$OnVolumeKeyLongPressListener";
     private static final String VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION";
     private static final long DOUBLE_PRESS_MS = 400, MIN_GAP_MS = 120, CONFIRM_MS = 150;
+    /** Shell command run through Shizuku: stream the raw events of the input device with the volume keys. */
+    private static final String READ_KEYS = "for d in /dev/input/event*; do "
+            + "if getevent -pl $d 2>/dev/null | grep -q KEY_VOLUMEUP; then exec cat $d; fi; done";
+    private static final int EV_KEY = 1, KEY_VOLUMEDOWN = 114, KEY_VOLUMEUP = 115;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private AudioManager audio;
@@ -57,9 +74,13 @@ public class VolSkipService extends AccessibilityService
     private Object listener;
 
     // Double-press state
-    private int lastDirection, volumeBefore;
-    private int knownVolume;
+    private int lastDirection, volumeBefore, knownVolume;
     private long lastPressAt, lastStepAt;
+
+    // Shizuku state
+    private Process reader; // `cat` of the volume-key input device, running as shell via Shizuku
+    private boolean keyHeld, heldUp, skippedThisHold;
+    private int settledVolume; // music volume before the current press
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
@@ -68,8 +89,20 @@ public class VolSkipService extends AccessibilityService
         }
     };
 
-    static boolean isDoubleMode(SharedPreferences p) {
-        return DOUBLE.equals(p.getString(MODE, HOLD));
+    private final Shizuku.OnBinderReceivedListener shizukuStarted = this::updateReader;
+    private final Shizuku.OnBinderDeadListener shizukuStopped = this::updateReader;
+    private final Shizuku.OnRequestPermissionResultListener shizukuPermission = (code, result) -> updateReader();
+
+    static String mode(SharedPreferences p) {
+        return p.getString(MODE, HOLD);
+    }
+
+    static boolean shizukuReady() {
+        try {
+            return Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     @Override
@@ -101,37 +134,44 @@ public class VolSkipService extends AccessibilityService
         }
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         prefs.registerOnSharedPreferenceChangeListener(this);
+        knownVolume = settledVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
         IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_ON);
         f.addAction(Intent.ACTION_SCREEN_OFF);
         f.addAction(VOLUME_CHANGED);
-        knownVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
         registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED);
-        updateListener();
+        Shizuku.addBinderReceivedListenerSticky(shizukuStarted);
+        Shizuku.addBinderDeadListener(shizukuStopped);
+        Shizuku.addRequestPermissionResultListener(shizukuPermission);
+        updateReader();
         warnIfHoldUnavailable();
-        Log.i(TAG, "Started, mode: " + prefs.getString(MODE, HOLD));
+        Log.i(TAG, "Started, mode: " + mode(prefs));
     }
 
     @Override
     public void onSharedPreferenceChanged(SharedPreferences p, String key) {
-        Log.i(TAG, "Mode: " + p.getString(MODE, HOLD));
+        Log.i(TAG, "Mode: " + mode(p));
         lastPressAt = 0;
-        knownVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+        knownVolume = settledVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
         handler.removeCallbacks(pendingSkip);
-        updateListener();
+        updateReader();
         warnIfHoldUnavailable();
     }
 
     private void warnIfHoldUnavailable() {
-        if (setListener == null && !isDoubleMode(prefs)) {
+        if (setListener == null && HOLD.equals(mode(prefs))) {
             Toast.makeText(this, "VolSkip: hold mode needs the adb grant command (see README), "
                     + "then toggle VolSkip off and on. Double-press mode works without it.", Toast.LENGTH_LONG).show();
         }
     }
 
-    /** Listen for long presses only in hold mode with the screen on; otherwise leave the keys to Android. */
+    /**
+     * Listen for long presses with the screen on in hold mode, or in Shizuku mode while Shizuku isn't
+     * running; otherwise leave the keys to Android.
+     */
     private void updateListener() {
         if (setListener == null) return;
-        boolean on = !isDoubleMode(prefs) && power.isInteractive();
+        String m = mode(prefs);
+        boolean on = (HOLD.equals(m) || (SHIZUKU.equals(m) && reader == null)) && power.isInteractive();
         try {
             setListener.invoke(sessions, on ? listener : null, on ? handler : null);
         } catch (Throwable t) {
@@ -172,7 +212,8 @@ public class VolSkipService extends AccessibilityService
         int now = i.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", -1);
         int steps = now - knownVolume, before = knownVolume;
         knownVolume = now;
-        if (steps == 0 || !isDoubleMode(prefs)) return; // includes our own restore below
+        if (!keyHeld) settledVolume = now; // Shizuku mode: volume changed by a short press or the slider
+        if (steps == 0 || !DOUBLE.equals(mode(prefs))) return; // includes our own restore below
 
         handler.removeCallbacks(pendingSkip); // any further step cancels a pending skip
         long t = SystemClock.uptimeMillis(), gap = t - lastStepAt;
@@ -200,6 +241,75 @@ public class VolSkipService extends AccessibilityService
         skip(lastDirection > 0);
     };
 
+    /** Shizuku mode: start or stop the raw key reader to match the mode and Shizuku's state. */
+    private void updateReader() {
+        boolean want = SHIZUKU.equals(mode(prefs)) && shizukuReady();
+        if (want && reader == null) {
+            try {
+                // Shizuku.newProcess is private in API 13 but is the simplest way to run one shell command.
+                Method newProcess = Shizuku.class.getDeclaredMethod(
+                        "newProcess", String[].class, String[].class, String.class);
+                newProcess.setAccessible(true);
+                Process p = (Process) newProcess.invoke(null, new String[]{"sh", "-c", READ_KEYS}, null, null);
+                reader = p;
+                new Thread(() -> readKeys(p), "VolSkipKeys").start();
+                Log.i(TAG, "Reading volume keys via Shizuku");
+            } catch (Throwable t) {
+                Log.e(TAG, "Could not start Shizuku key reader", t);
+            }
+        } else if (!want && reader != null) {
+            reader.destroy();
+            reader = null;
+        }
+        updateListener();
+    }
+
+    /** Runs on a background thread: parse struct input_event (64-bit: 16-byte time, type, code, value). */
+    private void readKeys(Process p) {
+        byte[] b = new byte[24];
+        ByteBuffer ev = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN);
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(p.getInputStream()))) {
+            while (true) {
+                in.readFully(b);
+                int type = ev.getShort(16), code = ev.getShort(18), value = ev.getInt(20);
+                if (type == EV_KEY && (code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN) && value != 2) {
+                    handler.post(() -> onRawKey(code == KEY_VOLUMEUP, value == 1));
+                }
+            }
+        } catch (Throwable t) {
+            Log.i(TAG, "Shizuku key reader stopped: " + t);
+        }
+        handler.post(() -> {
+            if (reader == p) {
+                reader = null;
+                updateListener();
+            }
+        });
+    }
+
+    private void onRawKey(boolean up, boolean down) {
+        if (down) {
+            keyHeld = true;
+            heldUp = up;
+            skippedThisHold = false;
+            handler.postDelayed(rawLongPress, ViewConfiguration.getLongPressTimeout());
+        } else {
+            handler.removeCallbacks(rawLongPress);
+            keyHeld = false;
+            if (skippedThisHold) audio.setStreamVolume(AudioManager.STREAM_MUSIC, settledVolume, 0);
+            else handler.postDelayed(() -> { // a normal press: remember the volume it set
+                if (!keyHeld) settledVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+            }, 200);
+        }
+    }
+
+    private final Runnable rawLongPress = () -> {
+        if (!audio.isMusicActive()) return; // nothing playing: let the hold behave as normal
+        skippedThisHold = true;
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, settledVolume, 0); // undo the press's volume step
+        skip(heldUp);
+    };
+
     private void skip(boolean next) {
         int media = next ? KeyEvent.KEYCODE_MEDIA_NEXT : KeyEvent.KEYCODE_MEDIA_PREVIOUS;
         audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, media));
@@ -214,11 +324,15 @@ public class VolSkipService extends AccessibilityService
 
     @Override
     public void onDestroy() {
-        handler.removeCallbacks(pendingSkip);
+        handler.removeCallbacksAndMessages(null);
         if (prefs != null) {
             unregisterReceiver(receiver);
             prefs.unregisterOnSharedPreferenceChangeListener(this);
+            Shizuku.removeBinderReceivedListener(shizukuStarted);
+            Shizuku.removeBinderDeadListener(shizukuStopped);
+            Shizuku.removeRequestPermissionResultListener(shizukuPermission);
         }
+        if (reader != null) reader.destroy();
         try { if (setListener != null) setListener.invoke(sessions, null, null); } catch (Throwable ignored) { }
         super.onDestroy();
     }

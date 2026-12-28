@@ -1,8 +1,12 @@
 <resources>
     <string name="app_name">VolSkip</string>
-    <string name="service_desc">With music playing, skip tracks with the volume keys: Up for next track, Down for previous track. Choose hold or double-press under Settings below. This service reads nothing on screen.</string>
+    <string name="service_desc">With music playing, skip tracks with the volume keys: Up for next track, Down for previous track. Choose how to skip under Settings below. This service reads nothing on screen.</string>
     <string name="settings_heading">With music playing, skip tracks by:</string>
     <string name="mode_hold">Holding a volume key\nScreen on only, locked or unlocked. Doesn\'t work while Spotify (or another app that handles the volume keys itself) is open on screen. Needs the one-time adb command.</string>
     <string name="mode_double">Double-pressing a volume key\nWorks with the screen off and in any app. The volume blips for a moment and is put back. Can\'t skip forward at full volume or back at zero. Two quick presses to change the volume will skip instead, so tap a little slower or use the slider.</string>
+    <string name="mode_shizuku">Holding a volume key, screen off too (Shizuku)\nWorks with the screen off and in any app, including Spotify. Needs the free Shizuku app running and its permission for VolSkip. Shizuku has to be restarted after every reboot; until then VolSkip falls back to the first option.</string>
+    <string name="shizuku_not_running">Shizuku: not running. Install Shizuku and start it (see README).</string>
+    <string name="shizuku_no_permission">Shizuku: running, but VolSkip doesn\'t have permission yet. Tap the Shizuku option to allow it.</string>
+    <string name="shizuku_ready">Shizuku: running and allowed.</string>
     <string name="settings_note">Volume Up = next track, Volume Down = previous track. You\'ll feel a vibration when it skips. Single presses always change the volume as normal.</string>
 </resources>

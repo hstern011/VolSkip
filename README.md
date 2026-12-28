@@ -4,15 +4,15 @@ Skip tracks with the volume keys while music is playing: **Volume Up** → next 
 **Volume Down** → previous track. Single presses change the volume as normal, and you'll
 feel a vibration when it skips. Pick how to skip in Settings → Accessibility → VolSkip → **Settings**:
 
-| | **Hold** (default) | **Double-press** |
-|---|---|---|
-| Screen off | No: press power first, then hold | Yes |
-| With Spotify open on screen | No (Spotify handles the keys itself) | Yes |
-| Side effects | With the screen on, a short press changes the volume when you let go | Volume blips and is put back; can't skip forward at full volume or back at zero; two quick presses to change volume will skip |
-| Needs the adb command (step 3) | Yes | No |
+| | **Hold** (default) | **Double-press** | **Hold via Shizuku** |
+|---|---|---|---|
+| Screen off | No: press power first, then hold | Yes | Yes |
+| With Spotify open on screen | No (Spotify handles the keys itself) | Yes | Yes |
+| Side effects | With the screen on, a short press changes the volume when you let go | Volume blips and is put back; can't skip forward at full volume or back at zero; two quick presses to change volume will skip | The press's volume step is put back when it skips |
+| Needs | The adb command (step 3) | Nothing extra | The Shizuku app running (restart it after each reboot) |
 
 No internet, and nothing polling in the background. Android tells the app about long presses
-(hold) or volume changes (double-press); the app does nothing between them.
+(hold), volume changes (double-press) or key presses (Shizuku); the app does nothing between them.
 
 ## 1. Build the APK
 - **GitHub:** every push builds it. **Actions** tab → open the latest "Build APK" run → download `VolSkip-apk`.
@@ -33,6 +33,14 @@ Turn on Settings → System → Developer options → **USB debugging**, plug th
 Settings → Accessibility → VolSkip → **On**.
 If you turned it on before step 3, switch it off and on again.
 The accessibility service is only there so Android keeps the app running and restarts it after a reboot.
+
+## Shizuku mode (optional)
+[Shizuku](https://github.com/RikkaApps/Shizuku) is a free, open-source app that lets other apps use
+adb-level access you approve. VolSkip uses it for one read-only thing: reading the volume buttons'
+raw presses, which Android hides from normal apps while the screen is off.
+1. Install Shizuku from Google Play and start it (its app explains how: wireless debugging, no computer needed).
+2. In VolSkip's settings, pick **Holding a volume key, screen off too (Shizuku)** and allow VolSkip in Shizuku's prompt.
+3. After each reboot, start Shizuku again. Until you do, VolSkip uses the normal hold mode.
 
 ## Notes
 - Why can't hold work with the screen off? Android only detects long presses on the volume keys

@@ -5,7 +5,19 @@
     <!-- Hold mode only. Granted once via: adb shell pm grant com.volskip android.permission.SET_VOLUME_KEY_LONG_PRESS_LISTENER -->
     <uses-permission android:name="android.permission.SET_VOLUME_KEY_LONG_PRESS_LISTENER"
         tools:ignore="ProtectedPermissions" />
+    <!-- Lets VolSkip find the Shizuku app (Shizuku mode only). -->
+    <queries>
+        <package android:name="moe.shizuku.privileged.api" />
+    </queries>
     <application android:label="@string/app_name" android:allowBackup="false">
+        <!-- Shizuku hands VolSkip its connection through this provider (Shizuku mode only). -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
         <!-- Opened from Settings > Accessibility > VolSkip > Settings. No launcher icon. -->
         <activity
             android:name=".SettingsActivity"
